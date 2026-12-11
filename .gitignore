@@ -1,0 +1,15 @@
+# Secrets
+.streamlit/secrets.toml
+.env
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Local user data
+data/saved_books.json
+data/search_history.json
