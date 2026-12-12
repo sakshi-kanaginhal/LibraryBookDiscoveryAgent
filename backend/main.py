@@ -1,11 +1,11 @@
 import os
 import re
 import secrets
+import math
+from collections import Counter
 from typing import TypedDict, List, Dict, Any
 
-import numpy as np
 import pandas as pd
-from sentence_transformers import SentenceTransformer
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
@@ -162,21 +162,65 @@ assert set(df["availability"].unique()).issubset({"Available", "Issued"})
 df = df.fillna("")
 
 
-# 3. Load Sentence Transformer and create embeddings
-MODEL_NAME = "all-MiniLM-L6-v2"
-embedding_model = SentenceTransformer(MODEL_NAME)
+# 3. Create lightweight TF-IDF representations
+
+def tokenize(text):
+    return re.findall(r"[a-z0-9]+", str(text).lower())
+
+
 catalogue_texts = (
     df["title"] + ". " +
     df["author"] + ". " +
     df["subject"] + ". " +
     df["description"]
 ).tolist()
-book_embeddings = embedding_model.encode(
-    catalogue_texts,
-    normalize_embeddings=True,
-    show_progress_bar=True
-)
 
+tokenized_docs = [
+    tokenize(text) for text in catalogue_texts
+]
+
+# Calculate document frequency
+document_frequency = Counter()
+
+for tokens in tokenized_docs:
+    document_frequency.update(set(tokens))
+
+total_documents = len(tokenized_docs)
+
+# Calculate IDF weights
+idf = {
+    word: math.log(
+        (total_documents + 1) / (frequency + 1)
+    ) + 1
+    for word, frequency in document_frequency.items()
+}
+
+
+def create_vector(tokens):
+    counts = Counter(tokens)
+
+    vector = {
+        word: count * idf.get(word, 0)
+        for word, count in counts.items()
+    }
+
+    norm = math.sqrt(
+        sum(weight ** 2 for weight in vector.values())
+    )
+
+    if norm == 0:
+        return {}
+
+    return {
+        word: weight / norm
+        for word, weight in vector.items()
+    }
+
+
+book_vectors = [
+    create_vector(tokens)
+    for tokens in tokenized_docs
+]
 
 # 4. Define structured and semantic search tools
 @tool
@@ -204,24 +248,42 @@ def catalogue_lookup_tool(
         ]
     return results.head(limit).to_dict(orient="records")
 @tool
+@tool
 def semantic_catalogue_search_tool(
     query: str,
     top_k: int = 5
 ) -> list:
-    """Find books with descriptions semantically similar to the user's query."""
-    query_embedding = embedding_model.encode(
-        [query],
-        normalize_embeddings=True
-    )[0]
-    similarities = np.dot(book_embeddings, query_embedding)
-    ranked_indices = np.argsort(similarities)[::-1][:top_k]
+    """Find books with descriptions similar to the user's query."""
+
+    query_tokens = tokenize(query)
+    query_vector = create_vector(query_tokens)
+
+    similarities = []
+
+    for book_vector in book_vectors:
+        score = sum(
+            weight * book_vector.get(word, 0)
+            for word, weight in query_vector.items()
+        )
+        similarities.append(score)
+
+    ranked_indices = sorted(
+        range(len(similarities)),
+        key=lambda i: similarities[i],
+        reverse=True
+    )[:top_k]
+
     results = []
+
     for index in ranked_indices:
-        record = df.iloc[int(index)].to_dict()
+        record = df.iloc[index].to_dict()
+
         record["similarity_score"] = round(
             float(similarities[index]), 4
         )
+
         results.append(record)
+
     return results
 
 
