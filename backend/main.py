@@ -247,7 +247,7 @@ def catalogue_lookup_tool(
             results["availability"].str.lower() == availability.lower()
         ]
     return results.head(limit).to_dict(orient="records")
-@tool
+
 @tool
 def semantic_catalogue_search_tool(
     query: str,
